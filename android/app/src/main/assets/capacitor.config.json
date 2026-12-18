@@ -1,0 +1,13 @@
+{
+	"appId": "com.otzaria_word_editor.android",
+	"appName": "וורד לאנדרואיד",
+	"webDir": "www",
+	"android": {
+		"allowMixedContent": true
+	},
+	"plugins": {
+		"CapacitorHttp": {
+			"enabled": false
+		}
+	}
+}
