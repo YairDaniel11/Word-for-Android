@@ -1,6 +1,14 @@
 package com.otzaria_word_editor.android;
 
+import android.app.Activity;
+import android.content.ActivityNotFoundException;
+import android.content.ContentResolver;
 import android.content.Context;
+import android.content.Intent;
+import android.database.Cursor;
+import android.net.Uri;
+import android.provider.OpenableColumns;
+import android.util.Base64;
 import android.os.Build;
 import android.print.PrintAttributes;
 import android.print.PrintDocumentAdapter;
@@ -13,11 +21,18 @@ import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
+import com.getcapacitor.annotation.ActivityCallback;
 import com.getcapacitor.annotation.CapacitorPlugin;
+
+import androidx.activity.result.ActivityResult;
 
 import org.json.JSONObject;
 
+import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.FileInputStream;
+import java.io.InputStream;
+import java.io.OutputStream;
 import java.io.RandomAccessFile;
 import java.nio.charset.Charset;
 import java.util.Arrays;
@@ -29,6 +44,9 @@ import java.util.Map;
  * גשר מקורי לאנדרואיד עבור "וורד לאנדרואיד":
  *  - listFonts  : רשימת הגופנים המותקנים במכשיר (עם שם משפחה אמיתי מתוך טבלת ה-name)
  *  - printHtml  : הדפסה אמיתית דרך שירות ההדפסה של אנדרואיד (window.print לא נתמך ב-WebView)
+ *  - saveFile   : חלון "שמירה אל" של אנדרואיד (בחירת תיקייה ושם) וכתיבת הקובץ
+ *  - writeUri   : שמירה חוזרת לאותו קובץ שנבחר קודם
+ *  - getIncomingFile : קובץ שנפתח באפליקציה דרך "פתח באמצעות" / "שתף"
  */
 @CapacitorPlugin(name = "WordNative")
 public class WordNativePlugin extends Plugin {
@@ -286,6 +304,205 @@ public class WordNativePlugin extends Plugin {
         } catch (Exception ignored) {}
         ret.put("webview", wv);
         call.resolve(ret);
+    }
+
+
+    /* ═════════════════ שמירה לקובץ (Storage Access Framework) ═════════════════ */
+
+    /** Largest document we read into memory (incoming files) */
+    private static final int MAX_FILE_BYTES = 30 * 1024 * 1024;
+
+    @PluginMethod
+    public void saveFile(PluginCall call) {
+        String name = call.getString("name", "document.docx");
+        String mime = call.getString("mime", "application/octet-stream");
+        if (call.getString("data") == null) {
+            call.reject("no data");
+            return;
+        }
+        Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType(mime);
+        intent.putExtra(Intent.EXTRA_TITLE, name);
+        try {
+            startActivityForResult(call, intent, "saveFileResult");
+        } catch (ActivityNotFoundException e) {
+            call.reject("picker unavailable", "NO_PICKER");
+        }
+    }
+
+    @ActivityCallback
+    private void saveFileResult(PluginCall call, ActivityResult result) {
+        if (call == null) return;
+        if (result.getResultCode() != Activity.RESULT_OK || result.getData() == null
+                || result.getData().getData() == null) {
+            JSObject ret = new JSObject();
+            ret.put("cancelled", true);
+            call.resolve(ret);
+            return;
+        }
+        Uri uri = result.getData().getData();
+        try {
+            writeBytes(uri, Base64.decode(call.getString("data", ""), Base64.DEFAULT));
+        } catch (Exception e) {
+            call.reject("לא ניתן לכתוב את הקובץ: " + e.getMessage());
+            return;
+        }
+        // keep access, so the next "Save" can write to the same file
+        try {
+            getContext().getContentResolver().takePersistableUriPermission(uri,
+                Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+        } catch (Exception ignored) {}
+        JSObject ret = new JSObject();
+        ret.put("uri", uri.toString());
+        String shown = displayName(uri);
+        ret.put("name", shown != null ? shown : call.getString("name", ""));
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void writeUri(PluginCall call) {
+        String u = call.getString("uri");
+        String data = call.getString("data");
+        if (u == null || data == null) {
+            call.reject("missing uri or data");
+            return;
+        }
+        try {
+            writeBytes(Uri.parse(u), Base64.decode(data, Base64.DEFAULT));
+            call.resolve();
+        } catch (Exception e) {
+            call.reject("לא ניתן לכתוב לקובץ: " + e.getMessage());
+        }
+    }
+
+    private void writeBytes(Uri uri, byte[] bytes) throws Exception {
+        ContentResolver cr = getContext().getContentResolver();
+        OutputStream os = null;
+        try {
+            os = cr.openOutputStream(uri, "wt");   // "wt" empties the file first
+        } catch (Exception e) {
+            os = null;
+        }
+        if (os == null) os = cr.openOutputStream(uri, "w");
+        if (os == null) throw new Exception("no output stream");
+        try {
+            os.write(bytes);
+            os.flush();
+        } finally {
+            os.close();
+        }
+    }
+
+    private String displayName(Uri uri) {
+        if ("file".equals(uri.getScheme())) return uri.getLastPathSegment();
+        Cursor c = null;
+        try {
+            c = getContext().getContentResolver().query(uri,
+                new String[]{OpenableColumns.DISPLAY_NAME}, null, null, null);
+            if (c != null && c.moveToFirst()) {
+                int i = c.getColumnIndex(OpenableColumns.DISPLAY_NAME);
+                if (i >= 0) return c.getString(i);
+            }
+        } catch (Exception ignored) {
+        } finally {
+            if (c != null) c.close();
+        }
+        return null;
+    }
+
+    /* ═════════════════ "פתח באמצעות" / "שתף" ═════════════════ */
+
+    /** A document intent that came in and the page hasn't taken yet */
+    private Intent pendingIncoming;
+
+    @Override
+    public void load() {
+        Activity a = getActivity();
+        if (a != null) takeIncoming(a.getIntent(), false);
+    }
+
+    @Override
+    protected void handleOnNewIntent(Intent intent) {
+        super.handleOnNewIntent(intent);
+        takeIncoming(intent, true);
+    }
+
+    private void takeIncoming(Intent intent, boolean notify) {
+        if (incomingUri(intent) == null) return;
+        pendingIncoming = intent;
+        // so turning the screen or coming back to the app doesn't open the file twice
+        try {
+            Activity a = getActivity();
+            if (a != null) a.setIntent(new Intent(Intent.ACTION_MAIN));
+        } catch (Exception ignored) {}
+        if (notify) notifyListeners("incomingFile", new JSObject());
+    }
+
+    private static Uri incomingUri(Intent intent) {
+        if (intent == null) return null;
+        String action = intent.getAction();
+        if (Intent.ACTION_VIEW.equals(action) || Intent.ACTION_EDIT.equals(action)) {
+            return intent.getData();
+        }
+        if (Intent.ACTION_SEND.equals(action)) {
+            Object o = intent.getParcelableExtra(Intent.EXTRA_STREAM);
+            if (o instanceof Uri) return (Uri) o;
+        }
+        return null;
+    }
+
+    @PluginMethod
+    public void getIncomingFile(PluginCall call) {
+        Intent intent = pendingIncoming;
+        pendingIncoming = null;
+        Uri uri = incomingUri(intent);
+        JSObject ret = new JSObject();
+        if (uri == null) {
+            call.resolve(ret);
+            return;
+        }
+        InputStream in = null;
+        try {
+            if ("file".equals(uri.getScheme())) in = new FileInputStream(new File(uri.getPath()));
+            else in = getContext().getContentResolver().openInputStream(uri);
+            if (in == null) throw new Exception("no input stream");
+            ByteArrayOutputStream bos = new ByteArrayOutputStream();
+            byte[] buf = new byte[65536];
+            int n, total = 0;
+            while ((n = in.read(buf)) > 0) {
+                total += n;
+                if (total > MAX_FILE_BYTES) throw new Exception("הקובץ גדול מדי");
+                bos.write(buf, 0, n);
+            }
+            String name = displayName(uri);
+            if (name == null || name.trim().isEmpty()) name = "מסמך";
+            String mime = intent.getType();
+            if (mime == null) {
+                try { mime = getContext().getContentResolver().getType(uri); } catch (Exception ignored) {}
+            }
+            boolean writable = "content".equals(uri.getScheme())
+                && (intent.getFlags() & Intent.FLAG_GRANT_WRITE_URI_PERMISSION) != 0
+                && !Intent.ACTION_SEND.equals(intent.getAction());
+            if (writable) {
+                try {
+                    getContext().getContentResolver().takePersistableUriPermission(uri,
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+                } catch (Exception ignored) {}
+            }
+            JSObject f = new JSObject();
+            f.put("name", name);
+            f.put("mime", mime != null ? mime : "");
+            f.put("uri", uri.toString());
+            f.put("writable", writable);
+            f.put("data", Base64.encodeToString(bos.toByteArray(), Base64.NO_WRAP));
+            ret.put("file", f);
+            call.resolve(ret);
+        } catch (Exception e) {
+            call.reject("לא ניתן לקרוא את הקובץ: " + e.getMessage());
+        } finally {
+            if (in != null) try { in.close(); } catch (Exception ignored) {}
+        }
     }
 
 }
