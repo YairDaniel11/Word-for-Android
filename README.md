@@ -1,87 +1,69 @@
-# וורד לאוצריא — אפליקציית אנדרואיד
+# וורד לאנדרואיד
 
-עטיפת התוסף "וורד לאוצריא" (v1.3.5) כאפליקציית אנדרואיד עצמאית, מבוססת Capacitor.
-העורך, ייבוא/ייצוא DOCX, בדיקת איות, פתקיות וקטעים — הכל עובד מקומית ללא אוצריא.
-מה שלא זמין בגרסה העצמאית: חיפוש/פתיחת ספרים מספריית אוצריא (מושבת בעדינות).
+עורך מסמכים בסגנון Word לכתיבת חידושי תורה, כאפליקציית אנדרואיד עצמאית.
+מבוסס על התוסף "וורד לאוצריא", עטוף ב-Capacitor 6. הכל עובד מקומית במכשיר, בלי אינטרנט ובלי אוצריא.
+
+מחבר: יאיר דניאל
+
+## מה יש באפליקציה
+
+- עורך עם עיצוב טקסט, טבלאות, הערות שוליים, כותרות וניווט.
+- פתיחה ושמירה של קבצי **docx**, וגם HTML וטקסט.
+- בדיקת איות, פתקיות וקטעים שמורים.
+- הדפסה דרך שירות ההדפסה של אנדרואיד.
+- רשימת הגופנים המותקנים במכשיר.
+
+## חדש בגרסה 1.6.0
+
+- **כפתורי השמירה עובדים.** המסמך נשמר בזיכרון האפליקציה, ובשמירה הראשונה נפתח חלון לבחירת מקום, כמו בוורד.
+- **בחירת מקום ושם.** "שמור בשם" פותח את חלון "שמירה אל" של אנדרואיד. השם המוצע נלקח מתחילת המסמך.
+- **שמירה חוזרת לאותו קובץ.** אחרי שבחרת מקום, "שמור" כותב שוב לאותו קובץ.
+- **פתח באמצעות.** אפשר לפתוח קובץ docx, טקסט או HTML ממנהל הקבצים, מהוואטסאפ או מהמייל, דרך "פתח באמצעות" או "שתף".
+- **סמל חדש:** האות W על רקע כחול.
+
+## התקנה מ-GitHub
+
+כל שינוי בקוד בונה APK חדש אוטומטית. שינוי בקבצי `.md` בלבד (כמו הקובץ הזה) לא בונה.
+
+1. נכנסים ללשונית **Actions** במאגר.
+2. בוחרים את הבנייה האחרונה עם סימן ✓ ירוק.
+3. למטה, תחת **Artifacts**, מורידים את `word-android-apk` (צריך להיות מחובר ל-GitHub).
+4. פותחים את קובץ ה-zip ומתקינים את קובץ ה-APK שבתוכו.
+
+כל הבניות חתומות באותו מפתח, כך שגרסה חדשה מותקנת מעל הקודמת בלי למחוק נתונים.
+אם הותקנה קודם גרסה שנבנתה במחשב, צריך להסיר אותה פעם אחת לפני ההתקנה הראשונה מ-GitHub.
 
 ## מבנה הפרויקט
 
 ```
-וורד-אנדרואיד/
-├─ www/                     קבצי הווב (מקור האפליקציה)
-│  ├─ index.html
-│  ├─ js/native-bridge.js   גשר מקורי: stub ל-Otzaria + שמירת קבצים דרך אנדרואיד
-│  ├─ js/app.js, export.js, dictionary.js ...
-│  ├─ mammoth.min.js, jszip.min.js
-│  └─ fonts/
-├─ package.json
-├─ capacitor.config.json
-└─ android/                 (נוצר אוטומטית בשלב 3 — לא קיים עדיין)
+www/                       קבצי האפליקציה (HTML ו-JavaScript)
+  index.html
+  js/app.js                העורך עצמו
+  js/native-bridge.js      הגשר לאנדרואיד: שמירת קבצים ופתיחת קבצים נכנסים
+  js/android-fixes.js      התאמות למסך טלפון ולמקלדת
+  js/dictionary.js         מילון לבדיקת איות
+android/                   פרויקט האנדרואיד
+  app/src/main/java/.../WordNativePlugin.java   גופנים, הדפסה, שמירה ופתיחת קבצים
+  app/src/main/AndroidManifest.xml              כולל "פתח באמצעות"
+.github/workflows/build.yml                     הבנייה האוטומטית
 ```
 
-## דרישות מקדימות (התקנה חד-פעמית)
+## בנייה במחשב
 
-1. **JDK 17** — למשל Temurin/Adoptium 17.
-2. **Node.js 18+** (כולל npm).
-3. **Android SDK** — הכי פשוט להתקין את **Android Studio** (כולל SDK + platform-tools).
-   לחלופין רק `commandline-tools`.
-4. הגדרת משתני סביבה:
-   - `JAVA_HOME` → תיקיית ה-JDK
-   - `ANDROID_HOME` → למשל `C:\Users\HP\AppData\Local\Android\Sdk`
-
-> **NetFree:** אם ההתקנות/הורדות נכשלות בגלל אישור SSL, יש לייצא את תעודת ה-CA של NetFree
-> ולהגדיר אותה ל-npm (`npm config set cafile ...`) ול-Gradle. ראה מדריך רשת פנימי.
-
-## בנייה — צעד אחר צעד
-
-הרץ מתוך תיקיית הפרויקט (`C:\Users\HP\Desktop\וורד-אנדרואיד`):
+צריך JDK 17, Node.js 18 ומעלה, ו-Android SDK (הכי פשוט דרך Android Studio).
 
 ```powershell
-# 1. התקנת תלויות ה-npm (Capacitor + הפלאגינים)
-npm install
-
-# 2. יצירת פרויקט האנדרואיד (יוצר את תיקיית android/)
-npx cap add android
-
-# 3. הגדרת גרסת אנדרואיד מינימלית (7.0) — ערוך את הקובץ:
-#    android/variables.gradle  →  minSdkVersion = 24
-
-# 4. סנכרון קבצי הווב + הפלאגינים אל תוך פרויקט האנדרואיד
+npm ci
 npx cap sync android
-
-# 5א. בנייה מהירה ל-APK לבדיקה (debug):
 cd android
 .\gradlew.bat assembleDebug
-#    ה-APK ייווצר ב:
-#    android\app\build\outputs\apk\debug\app-debug.apk
-
-# 5ב. או פתיחה ב-Android Studio לבנייה/חתימה/הפצה:
-#    npx cap open android
 ```
 
-## הרשאות (AndroidManifest)
+ה-APK נוצר ב-`android\app\build\outputs\apk\debug\app-debug.apk`.
 
-הפלאגינים `@capacitor/filesystem` ו-`@capacitor/share` מוסיפים את ההרשאות הנדרשות
-אוטומטית בעת `cap sync`. שמירה מתבצעת לתיקיית **Documents** ואז נפתח תפריט שיתוף,
-כך שאין צורך בהרשאות אחסון מסוכנות ברוב מכשירי אנדרואיד 10+.
+> **NetFree:** אם ההורדות נכשלות בגלל אישור SSL, צריך להגדיר את תעודת ה-CA של NetFree ל-npm (`npm config set cafile ...`) ול-Gradle.
 
-## APK חתום להפצה (release)
+## תאימות
 
-```powershell
-# יצירת מפתח חתימה (חד-פעמי)
-keytool -genkey -v -keystore otzaria-word.keystore -alias otzword -keyalg RSA -keysize 2048 -validity 10000
-```
-לאחר מכן הגדר את החתימה ב-`android/app/build.gradle` (בלוק `signingConfigs`)
-ובנה עם `.\gradlew.bat assembleRelease`.
-
-## אייקון האפליקציה
-
-כרגע ישתמש באייקון ברירת המחדל של Capacitor. להחלפה: שים אייקון והרץ
-`npx @capacitor/assets generate --iconBackgroundColor "#ffffff"`
-(דורש `npm i -D @capacitor/assets` וקובץ `assets/icon.png` בגודל 1024×1024).
-
-## הערות תאימות
-
-- **מינימום מומלץ: אנדרואיד 7 (API 24).** רצפה מוחלטת: 5.1 (API 22, מגבלת Capacitor 6).
-- **אנדרואיד 4.4 אינו נתמך** — ה-WebView הישן אינו מריץ את `async/await`,
-  optional chaining ו-mammoth.js שבקוד התוסף.
+- מינימום: אנדרואיד 5.1 (API 22). מומלץ אנדרואיד 7 ומעלה.
+- אנדרואיד 4.4 אינו נתמך.
