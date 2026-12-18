@@ -388,7 +388,7 @@ window.addEventListener('DOMContentLoaded',()=>{
   setTimeout(()=>{_lastSnapshotHTML=_getDocHTML();},200);
   // Auto-save every 3 minutes + before unload
   setInterval(saveDoc, 3 * 60 * 1000);
-  window.addEventListener('beforeunload', ()=>{ _saveCurrentDocState(); saveDoc(); });
+  window.addEventListener('beforeunload', ()=>{ _saveCurrentDocState(); saveDoc(true); });
 
   // Pinch-to-zoom (touch screen)
   let _pinchDist=0;
@@ -1576,24 +1576,36 @@ function openWordCountDlg(){
 function schedSave(){
   document.getElementById('sbs').textContent='● לא שמור';
   clearTimeout(autoSave);
-  autoSave=setTimeout(()=>{if(document.querySelector('.fn-ref'))_renumberFootnotes();saveDoc();},2500);
+  autoSave=setTimeout(()=>{if(document.querySelector('.fn-ref'))_renumberFootnotes();saveDoc(true);},2500);
 }
-async function saveDoc(){
+async function saveDoc(auto){
   _saveCurrentDocState();
-  await stSet('wdocs',docs.map(d=>({title:d.title,content:d.content,fn:d.fn,en:d.en})));
+  const ok=await stSet('wdocs',docs.map(d=>({title:d.title,content:d.content,fn:d.fn,en:d.en,file:d.file||null})));
   await stSet('wdocIdx',docIdx);
   await stSet('wmacros',macros);
   await stSet('warchive',archive);
   await stSet('wcomments',{list:comments,count:cmCount});
   await stSet('wstickies',{list:stickies,ctr:_stickyIdCtr});
   await stSet('wclips',{list:clips,ctr:_clipIdCtr});
+  if(!ok){
+    document.getElementById('sbs').textContent='⚠ לא נשמר';
+    notify('השמירה בזיכרון האפליקציה נכשלה (אולי המסמך גדול מדי). אפשר לשמור כקובץ: קובץ ← שמור בשם');
+    return false;
+  }
   document.getElementById('sbs').textContent='✓ שמור';
+  // a document that came from a file (save-as or "open with") is written back to that file too
+  // (only on an explicit save, not on the automatic save every few seconds)
+  if(!auto && typeof window._saveBackToFile==='function'){
+    if(docs[docIdx] && docs[docIdx].file)await window._saveBackToFile(docs[docIdx]);
+    else saveDocAs();   // like Word: the first save of a new document asks where to save it
+  }
+  return true;
 }
 async function loadAll(){
   const saved=await stGet('wdocs');
   const savedIdx=await stGet('wdocIdx')||0;
   if(saved&&Array.isArray(saved)&&saved.length){
-    docs=saved.map((d,i)=>({id:i,title:d.title||'מסמך חדש',content:d.content||'<p><br></p>',scroll:0,fn:d.fn||0,en:d.en||0}));
+    docs=saved.map((d,i)=>({id:i,title:d.title||'מסמך חדש',content:d.content||'<p><br></p>',scroll:0,fn:d.fn||0,en:d.en||0,file:d.file||null}));
     _docIdCtr=docs.length;
     docIdx=Math.min(savedIdx,docs.length-1);
   }else{
@@ -1613,8 +1625,9 @@ async function loadAll(){
   _applyDefaultsToPage(document.querySelector('.page'));
 }
 async function stSet(k,v){
-  try{await Otzaria.call('storage.set',{key:k,value:v});return;}catch(e){}
-  try{localStorage.setItem('_otzw_'+k,JSON.stringify(v));}catch(e){}
+  // Otzaria host saves only when it says so; the stand-alone app has no host, so fall through to localStorage
+  try{const r=await Otzaria.call('storage.set',{key:k,value:v});if(r&&r.success)return true;}catch(e){}
+  try{localStorage.setItem('_otzw_'+k,JSON.stringify(v));return true;}catch(e){return false;}
 }
 async function stGet(k){
   try{const r=await Otzaria.call('storage.get',{key:k});if(r?.success&&r?.data!==undefined)return r.data;}catch(e){}
@@ -1662,7 +1675,10 @@ async function saveAsDefault(){
 /* ── EXPORT / PRINT ── */
 /* ══ DOCX (real Open XML .docx) ══ */
 function exportDocx(){
-  const title=document.getElementById('doc-title').value||'מסמך';
+  const title=_fileTitle();
+  _dlBlob(_buildDocxBlob(),'application/vnd.openxmlformats-officedocument.wordprocessingml.document',title+'.docx');
+}
+function _buildDocxBlob(){
   const body=_htmlToOoxml(_getDocHTML());
   const NW='http://schemas.openxmlformats.org/wordprocessingml/2006/main';
   const NR='http://schemas.openxmlformats.org/package/2006/relationships';
@@ -1682,14 +1698,39 @@ function exportDocx(){
     {name:'word/styles.xml',text:STYLES},
     {name:'word/settings.xml',text:WSETTINGS},
   ]);
-  const blob=new Blob([zip],{type:'application/vnd.openxmlformats-officedocument.wordprocessingml.document'});
-  const url=URL.createObjectURL(blob);
-  const a=document.createElement('a');
-  a.href=url;a.download=title+'.docx';
-  document.body.appendChild(a);a.click();
-  document.body.removeChild(a);URL.revokeObjectURL(url);
-  notify('✓ '+title+'.docx נשמר');
+  return new Blob([zip],{type:'application/vnd.openxmlformats-officedocument.wordprocessingml.document'});
 }
+
+/* ── File names ── */
+const _DEFAULT_TITLES=['','מסמך','מסמך חדש'];
+/** A file name from the first words of the document (used when the document has no name of its own) */
+function _suggestTitle(){
+  let t=(_getDocText()||'').replace(/\u00a0/g,' ').split(/\n/).map(l=>l.trim()).filter(Boolean)[0]||'';
+  t=t.replace(/[\\/:*?"<>|\u0000-\u001f]/g,' ').replace(/\s+/g,' ').trim();
+  const words=t.split(' ');
+  let out='';
+  for(const w of words){
+    if(out && (out+' '+w).length>40)break;
+    out=out?out+' '+w:w;
+    if(out.split(' ').length>=6)break;
+  }
+  out=out.slice(0,40).replace(/[.\s]+$/,'');
+  return out||'מסמך חדש';
+}
+/** The document's own name, or a name from its first words */
+function _fileTitle(){
+  const t=(document.getElementById('doc-title').value||'').trim();
+  return _DEFAULT_TITLES.indexOf(t)>=0?_suggestTitle():t.replace(/[\\/:*?"<>|]/g,' ').trim();
+}
+/** The document in one of the save formats: html / txt / docx */
+function _buildFileBlob(fmt,title){
+  if(fmt==='docx')return _buildDocxBlob();
+  if(fmt==='txt')return new Blob([_getDocText()],{type:'text/plain;charset=utf-8'});
+  const esc=String(title||'').replace(/&/g,'&amp;').replace(/</g,'&lt;');
+  const html=`<!DOCTYPE html><html dir="rtl" lang="he"><head><meta charset="UTF-8"/><title>${esc}</title></head><body style="font-family:'Times New Roman',serif;font-size:12pt;direction:rtl;padding:60px 80px;line-height:1.5">${_getDocHTML()}</body></html>`;
+  return new Blob([html],{type:'text/html;charset=utf-8'});
+}
+const _FMT_MIME={docx:'application/vnd.openxmlformats-officedocument.wordprocessingml.document',html:'text/html',txt:'text/plain'};
 
 /* ZIP builder (no compression) */
 function _makeZip(files){
@@ -2101,7 +2142,7 @@ async function saveToArchive(){
   const ds=d.getDate()+'/'+(d.getMonth()+1)+'/'+d.getFullYear()+' '+d.getHours()+':'+String(d.getMinutes()).padStart(2,'0');
   archive.unshift({title:t,content:c,date:ds,id:Date.now()});
   if(archive.length>50)archive.pop();
-  await saveDoc();notify('נשמר לארכיון: '+t);
+  await saveDoc(true);notify('נשמר לארכיון: '+t);
 }
 function openArchiveDlg(){
   const dlg=makeDlg('ארכיון חידושים');
@@ -3177,17 +3218,40 @@ function openDocFile(){
   const inp=document.createElement('input');
   inp.type='file';inp.accept='.docx,.html,.htm,.txt';inp.style.display='none';
   document.body.appendChild(inp);
-  inp.onchange=async e=>{
+  inp.onchange=e=>{
     document.body.removeChild(inp);
     const file=e.target.files[0];if(!file)return;
-    const dp=document.getElementById('dp');
-    const titleName=file.name.replace(/\.[^.]+$/,'');
-    if(file.name.match(/\.docx?$/i)){
+    _openFileObj(file,file.name,null);
+  };
+  inp.click();
+}
+function _readBlob(blob,asText){
+  return new Promise((res,rej)=>{
+    const r=new FileReader();
+    r.onload=()=>res(r.result);r.onerror=()=>rej(r.error||new Error('read failed'));
+    if(asText)r.readAsText(blob,'utf-8');else r.readAsArrayBuffer(blob);
+  });
+}
+/** Opens a file into the current document. linked = {uri,fmt} when it can be saved back to the same place */
+async function _openFileObj(file,name,linked){
+    const titleName=String(name||'מסמך').replace(/\.[^.]+$/,'');
+    const lower=String(name||'').toLowerCase();
+    // a file that came with no name: guess from its first bytes (a .docx is a zip, it starts with "PK")
+    let isDocx=/\.docx?$/.test(lower);
+    let head=null;
+    try{head=new Uint8Array(await _readBlob(file.slice(0,4),false));}catch(e){}
+    const isZip=!!(head&&head[0]===0x50&&head[1]===0x4B);
+    if(!/\.(docx?|html?|txt)$/.test(lower))isDocx=isZip;
+    if(isDocx&&head&&!isZip){
+      // an old binary Word file (.doc): the converter reads only .docx
+      notify('קובץ .doc ישן אינו נתמך. אפשר לשמור אותו כ-.docx בוורד במחשב ולפתוח שוב.');return;
+    }
+    if(isDocx){
       // Use mammoth for Word files — preserves formatting and handles Hebrew correctly
       if(typeof mammoth==='undefined'){notify('mammoth לא נטען');return;}
-      notify('פותח '+file.name+'...');
+      notify('פותח '+name+'...');
       try{
-        const ab=await file.arrayBuffer();
+        const ab=await _readBlob(file,false);
         const styleMap=[
           "p[style-name='כותרת 1'] => h1:fresh","p[style-name='כותרת 2'] => h2:fresh",
           "p[style-name='כותרת 3'] => h3:fresh","p[style-name='Heading 1'] => h1:fresh",
@@ -3204,8 +3268,8 @@ function openDocFile(){
         _setDocHTML(html||'<p><br></p>');
       }catch(err){notify('שגיאה בפתיחה: '+err.message);return;}
     }else{
-      const txt=await file.text();
-      if(file.name.endsWith('.txt')){
+      const txt=await _readBlob(file,true);
+      if(!/\.html?$/.test(lower) && !/<\/?(p|div|body|html)[\s>]/i.test(txt)){
         _setDocHTML(txt.split('\n').map(l=>`<p>${l.replace(/</g,'&lt;')||'<br>'}</p>`).join(''));
       }else{
         const m=txt.match(/<body[^>]*>([\s\S]*)<\/body>/i);
@@ -3218,46 +3282,47 @@ function openDocFile(){
     const panel=document.getElementById('outline-panel');
     panel.classList.add('hide');
     document.getElementById('outline-btn')?.classList.remove('on');
-    schedSave();updCount();updNav();setTimeout(doRepaginate,200);notify('נפתח: '+file.name);
-  };
-  inp.click();
+    if(docs[docIdx])docs[docIdx].file=linked||null;
+    schedSave();updCount();updNav();setTimeout(doRepaginate,200);notify('נפתח: '+name);
 }
 function saveDocAs(){
-  const curTitle=(document.getElementById('doc-title').value||'מסמך חדש').replace(/"/g,'&quot;');
+  const curTitle=_fileTitle().replace(/&/g,'&amp;').replace(/"/g,'&quot;');
+  const curFmt=(docs[docIdx]&&docs[docIdx].file&&docs[docIdx].file.fmt)||'docx';
   const dlg=makeDlg('שמור בשם');
+  const opt=(v,l)=>`<label style="font-size:.85em;display:flex;align-items:center;gap:8px;margin:0;cursor:pointer"><input type="radio" name="sas-fmt" value="${v}"${v===curFmt?' checked':''}/> ${l}</label>`;
   dlg.querySelector('.dlg-bd').innerHTML=`
     <label>שם הקובץ:</label>
     <input id="sas-name" value="${curTitle}" style="direction:rtl"/>
     <label style="margin-top:12px">פורמט:</label>
     <div style="display:flex;flex-direction:column;gap:7px;margin-top:6px;padding:6px 0">
-      <label style="font-size:.85em;display:flex;align-items:center;gap:8px;margin:0;cursor:pointer"><input type="radio" name="sas-fmt" value="html" checked/> HTML (.html)</label>
-      <label style="font-size:.85em;display:flex;align-items:center;gap:8px;margin:0;cursor:pointer"><input type="radio" name="sas-fmt" value="txt"/> טקסט רגיל (.txt)</label>
-      <label style="font-size:.85em;display:flex;align-items:center;gap:8px;margin:0;cursor:pointer"><input type="radio" name="sas-fmt" value="docx"/> Word (.docx)</label>
-    </div>`;
-  dlg.querySelector('#sas-name').focus();
+      ${opt('docx','Word (.docx)')}
+      ${opt('html','HTML (.html)')}
+      ${opt('txt','טקסט רגיל (.txt)')}
+    </div>
+    <div style="font-size:.78em;color:#666;margin-top:4px">אחרי "שמור" ייפתח חלון לבחירת התיקייה.</div>`;
+  const nameInp=dlg.querySelector('#sas-name');
+  nameInp.focus();try{nameInp.select();}catch(e){}
   addDlgBtn(dlg,'שמור',()=>{
-    const title=dlg.querySelector('#sas-name').value.trim()||'מסמך חדש';
+    const title=nameInp.value.trim().replace(/[\\/:*?"<>|]/g,' ').trim()||'מסמך חדש';
     const fmt=dlg.querySelector('input[name="sas-fmt"]:checked').value;
     document.getElementById('doc-title').value=title;
     if(docs[docIdx])docs[docIdx].title=title;
+    _rebuildDocTabs&&_rebuildDocTabs();
     dlg.remove();
-    if(fmt==='html'){
-      const html=`<!DOCTYPE html><html dir="rtl" lang="he"><head><meta charset="UTF-8"/><title>${title}</title></head><body style="font-family:'Times New Roman',serif;font-size:12pt;direction:rtl;padding:60px 80px;line-height:1.5">${_getDocHTML()}</body></html>`;
-      _dlBlob(html,'text/html;charset=utf-8',title+'.html');
-    }else if(fmt==='txt'){
-      _dlBlob(_getDocText(),'text/plain;charset=utf-8',title+'.txt');
-    }else if(fmt==='docx'){
-      exportDocx();return;
-    }
-    schedSave();notify('נשמר: '+title);
+    window._pendingSave={docId:docs[docIdx]&&docs[docIdx].id,fmt:fmt};
+    _dlBlob(_buildFileBlob(fmt,title),_FMT_MIME[fmt],title+'.'+fmt);
+    schedSave();
   },true);
   addDlgBtn(dlg,'בטל',()=>dlg.remove(),false);
 }
+/** Hands a file to the system: on Android the bridge opens the "save to" picker; in a browser it downloads */
 function _dlBlob(content,type,filename){
-  const blob=new Blob([content],{type});
+  const blob=content instanceof Blob?content:new Blob([content],{type});
   const url=URL.createObjectURL(blob);
   const a=document.createElement('a');a.href=url;a.download=filename;
-  document.body.appendChild(a);a.click();document.body.removeChild(a);URL.revokeObjectURL(url);
+  document.body.appendChild(a);a.click();document.body.removeChild(a);
+  // revoke later: the Android bridge still reads the blob after the click
+  setTimeout(()=>{try{URL.revokeObjectURL(url);}catch(e){}},60000);
 }
 function clearAllData(){
   if(!confirm('למחוק את כל הנתונים השמורים ולהתחיל מחדש?'))return;
@@ -3277,13 +3342,20 @@ function showPluginInfo(){
     <div style="text-align:center;padding:10px 0 16px">
       <div style="margin-bottom:10px"><span class="tbl" style="font-size:2.2em;padding:6px 14px;border-radius:8px">W</span></div>
       <div style="font-size:1.1em;font-weight:700;color:var(--wb);margin-bottom:4px">וורד לאנדרואיד</div>
-      <div style="font-size:.82em;color:#666;margin-bottom:12px">גרסה 1.5.0</div>
+      <div style="font-size:.82em;color:#666;margin-bottom:12px">גרסה 1.6.0</div>
       <div style="font-size:.84em;color:#444;line-height:1.7">
         <div>מחבר: <strong>יאיר דניאל</strong></div>
         <div style="margin-top:8px;font-size:.9em;color:#666">עורך מסמכים בסגנון Word לכתיבת חידושי תורה —<br>אפליקציה עצמאית לאנדרואיד</div>
       </div>
     </div>
     <div style="border-top:1px solid #e8e8e8;padding-top:10px;font-size:.76em;color:#888;text-align:right;line-height:1.9">
+      <strong>חידושים בגרסה 1.6.0:</strong><br>
+      • כפתורי השמירה עובדים: המסמך נשמר באפליקציה ובקובץ<br>
+      • "שמור בשם" פותח חלון לבחירת התיקייה, עם שם מוצע מתחילת המסמך<br>
+      • שמירה חוזרת נכתבת לאותו קובץ שנבחר<br>
+      • פתיחת קבצי docx, טקסט ו-HTML מאפליקציות אחרות ("פתח באמצעות" ו"שתף")<br>
+      • סמל חדש: האות W<br>
+      <br>
       <strong>חידושים בגרסה 1.5.0:</strong><br>
       • שוליים מסודרים: מותאם למסך, צרים 1.27, רגילים 2.54, רחבים 5.08 ס"מ<br>
       • בטלפון נבחרים אוטומטית שוליים מותאמים למסך, כדי שהטקסט ימלא את הרוחב<br>
