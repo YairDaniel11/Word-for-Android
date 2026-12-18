@@ -2,7 +2,7 @@
 
 # וורד לאנדרואיד
 
-עטיפת התוסף "וורד לאוצריא" (עורך מסמכים, ייבוא/ייצוא DOCX, בדיקת איות, פתקיות) כאפליקציית Android עצמאית. טכנולוגיה: Capacitor 6 + JavaScript/HTML (ללא framework). `appId`: `com.otzaria_word_editor.android`, גרסה 1.5.0 ב-`package.json`. חיפוש/פתיחת ספרים מאוצריא מושבת בגרסה העצמאית.
+עטיפת התוסף "וורד לאוצריא" (עורך מסמכים, ייבוא/ייצוא DOCX, בדיקת איות, פתקיות) כאפליקציית Android עצמאית. טכנולוגיה: Capacitor 6 + JavaScript/HTML (ללא framework). `appId`: `com.otzaria_word_editor.android`, גרסה 1.6.0 ב-`package.json`. חיפוש/פתיחת ספרים מאוצריא מושבת בגרסה העצמאית.
 
 ## מבנה
 - `www/` - קוד הווב (webDir): `index.html`, `manifest.json`, `mammoth.min.js`, `jszip.min.js`, `fonts/`.
